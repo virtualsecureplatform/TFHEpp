@@ -2,6 +2,7 @@
 
 #include "bfv/bfv++.hpp"
 #include "clpx/bfv-clpx.hpp"
+#include "clpx/matrix.hpp"
 #include "tfhe/circuitbootstrapping.hpp"
 #include "tfhe/batchboot.hpp"
 #include "tfhe/cloudkey.hpp"
