@@ -96,6 +96,30 @@ inline void CLPXMult(TRLWE<P> &res, const TRLWE<P> &a, const TRLWE<P> &b,
     Relinearization<P>(res, mult, relinkeyfft);
 }
 
+// Streaming dot product of CLPX ciphertexts under one ring key. Keep the
+// component multiplying s^2 until the caller needs a two-component result.
+// The caller must budget for the sum's output width and accumulated noise.
+template <class P>
+class CLPXProductAccumulator {
+    static_assert(P::k == 1);
+    TRLWE3<P> sum{};
+
+public:
+    void add_product(const TRLWE<P> &lhs, const TRLWE<P> &rhs)
+    {
+        TRLWE3<P> term;
+        TRLWEMultWithoutRelinerizationCLPX<P>(term, lhs, rhs);
+        for (size_t j = 0; j < sum.size(); ++j)
+            for (size_t i = 0; i < P::n; ++i) sum[j][i] += term[j][i];
+    }
+
+    // Reading a prefix leaves the accumulator available for further terms.
+    void relinearize(TRLWE<P> &out, const relinKeyFFT<P> &key) const
+    {
+        Relinearization<P>(out, sum, key);
+    }
+};
+
 template <class P>
 void TLWES2TRLWEIKS(TRLWE<typename P::targetP> &res,
                     const std::vector<TLWE<typename P::domainP>> &tlwes,
