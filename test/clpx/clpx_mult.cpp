@@ -167,7 +167,7 @@ bool check_switched_clpx_mult(
                                               "TLWES2CLPXIKS + CLPXMult");
 }
 
-template <int w = 20, int digit_bits = 4>
+template <int w = 20, int digit_bits = 4, bool paired = false>
 bool check_switched_clpx_mult_with_runtime(
     const typename TFHEpp::SS2CLPXlvl2param::T lhs_value,
     const typename TFHEpp::SS2CLPXlvl2param::T rhs_value,
@@ -216,7 +216,7 @@ bool check_switched_clpx_mult_with_runtime(
 
         const auto clpx2tfhe_start = Clock::now();
         TFHEpp::CLPX2TLWESIKSanybit<c2tIksP10, c2tIksP21, c2tBkP01, c2tBkP02,
-                                    c2tIksP20, numdigit, digit_bits>(
+                                    c2tIksP20, numdigit, digit_bits, paired>(
             output, product_ct, ek, sk);
         const auto clpx2tfhe_end = Clock::now();
 
@@ -265,8 +265,9 @@ int main(int argc, char** argv)
 {
     const bool benchmark = argc == 2 && std::string(argv[1]) == "--benchmark";
     const bool tuned = argc == 2 && std::string(argv[1]) == "--benchmark-tuned";
-    if (argc != 1 && !benchmark && !tuned) {
-        std::cerr << "Usage: clpx_mult [--benchmark|--benchmark-tuned]\n";
+    const bool pairs = argc == 2 && std::string(argv[1]) == "--benchmark-paired";
+    if (argc != 1 && !benchmark && !tuned && !pairs) {
+        std::cerr << "Usage: clpx_mult [--benchmark|--benchmark-tuned|--benchmark-paired]\n";
         return 2;
     }
     using P = TFHEpp::lvl2param;
@@ -296,10 +297,11 @@ int main(int argc, char** argv)
     TFHEpp::annihilatekeygen<ssP>(ss_ahk, ss_key);
     const auto ss_relinkeyfft = TFHEpp::relinKeyFFTgen<ssP>(ss_key);
 
-    if (benchmark || tuned) {
-        const auto evaluate = tuned ? check_switched_clpx_mult_with_runtime<24, 2>
+    if (benchmark || tuned || pairs) {
+        const auto evaluate = pairs ? check_switched_clpx_mult_with_runtime<24, 2, true>
+                                    : tuned ? check_switched_clpx_mult_with_runtime<24, 2>
                                     : check_switched_clpx_mult_with_runtime<20, 4>;
-        std::cout << (tuned ? "w=24 digit_bits=2" : "w=20 digit_bits=4")
+        std::cout << (pairs ? "w=24 paired" : tuned ? "w=24 digit_bits=2" : "w=20 digit_bits=4")
                   << " warmups=1 runs=5" << std::endl;
         if (!evaluate(
                 0xfedcba9876543210ULL, 0x123456789abcdef0ULL, sk, ss_ek,

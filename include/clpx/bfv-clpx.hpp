@@ -262,7 +262,7 @@ inline void GateBootstrappingTLWE2TLWEFFTManyLut(
 }
 
 template <class iksP10, class iksP21, class bkP01, class bkP02, class iksP20,
-          uint numdigit, uint basebit>
+          uint numdigit, uint basebit, bool paired = false>
 void CLPX2TLWESIKSAnyBit(
     std::vector<TLWE<typename bkP01::targetP>> &res,
     const TRLWE<typename iksP20::domainP> &trlwe, const EvalKey &ek,
@@ -294,20 +294,26 @@ void CLPX2TLWESIKSAnyBit(
                                       (bkP02::targetP::nbit + 1))));
     }
 
-    for (int i = 0; i < bkP02::targetP::n; i++)
-        testVectorb[i] = static_cast<typename bkP02::targetP::T>(
-            static_cast<double>(i)
-            * static_cast<double>(typename bkP02::targetP::T(1)
-                                  << (std::numeric_limits<
-                                          typename bkP02::targetP::T>::digits -
-                                      (bkP02::targetP::nbit + 4))));
-
+    if constexpr (paired) {
+        // Divide the first ramp by ten, rounded to the nearest torus unit.
+        for (size_t i = 0; i < testVectorb.size(); ++i)
+            testVectorb[i] = (testVectora[i] + 5) / 10;
+    } else {
+        for (int i = 0; i < bkP02::targetP::n; i++)
+            testVectorb[i] = static_cast<typename bkP02::targetP::T>(
+                static_cast<double>(i)
+                * static_cast<double>(typename bkP02::targetP::T(1)
+                                      << (std::numeric_limits<
+                                              typename bkP02::targetP::T>::digits -
+                                          (bkP02::targetP::nbit + 4))));
+    }
     for (uint32_t epoch = 0; epoch < epoch_num; epoch++) {
         const uint32_t block_offset = epoch * block_size;
         const uint32_t batch_num =
             std::min(block_size, tlnum - block_offset);
 
-        for (uint32_t i = 0; i < batch_num; i++) {
+        for (uint32_t i = 0; i < batch_num;) {
+            const uint32_t stride = paired ? std::min(2u, batch_num - i) : 1u;
             TLWE<typename iksP20::targetP> temp10 = {};
             TLWE<typename bkP02::targetP> fid_stage1 = {};
             TLWE<typename bkP02::targetP> fid_stage2 = {};
@@ -315,7 +321,7 @@ void CLPX2TLWESIKSAnyBit(
             TLWE<typename bkP02::domainP> temp = {};
 
             SampleExtractIndex<typename iksP20::domainP>(
-                fid_stage1, trlwe, block_offset + i);
+                fid_stage1, trlwe, block_offset + i + stride - 1);
             IdentityKeySwitch<iksP20>(temp, fid_stage1,
                                       ek.getiksk<iksP20>());
             GateBootstrappingTLWE2TLWEFFT<bkP02>(
@@ -327,52 +333,66 @@ void CLPX2TLWESIKSAnyBit(
                 fid_stage2, temp, ek.getbkfft<bkP02>(), testVectorb);
 
             for (int j = 0; j < bkP02::targetP::n + 1; j++)
-                x_minus_b[j] = previous_scaled[j] - (fid_stage2[j] << 1);
+                x_minus_b[j] = previous_scaled[j] - (fid_stage2[j] << stride);
             IdentityKeySwitch<iksP20>(temp10, x_minus_b,
                                       ek.getiksk<iksP20>());
             previous_scaled = fid_stage2;
 
-            // Algorithm Bign2TFHEanyB: round the centered (x-b) digit and
-            // apply its block weight in one PBS.  For CLPX radix b=2 the
-            // input is split into 2^(2+log2(b))=8 centered intervals.
-            constexpr uint32_t num_intervals = 8;
-            static_assert(bkP02::targetP::n % num_intervals == 0);
-            constexpr uint32_t interval_size =
-                bkP02::targetP::n / num_intervals;
-            Polynomial<typename bkP02::targetP> rounded_digit_tv = {};
-            const auto unit = typename bkP02::targetP::T(1)
-                              << (std::numeric_limits<
-                                  typename bkP02::targetP::T>::digits -
-                                  block_size + i - carry_width);
-            for (uint32_t interval = 0; interval < num_intervals;
-                 interval++) {
-                // Blind rotation addresses 2N torus positions, so an N/8
-                // table interval represents 1/16 of the torus.  The +1/32
-                // input bias centers digit d in its interval; negative phases
-                // address the upper intervals with an implicit sign flip.
-                const uint32_t magnitude =
-                    interval <= num_intervals / 2
-                        ? interval
-                        : num_intervals - interval;
-                const auto value =
-                    static_cast<typename bkP02::targetP::T>(magnitude) * unit;
-                for (uint32_t j = 0; j < interval_size; j++)
-                    rounded_digit_tv[interval * interval_size + j] = value;
-            }
+            Polynomial<typename bkP02::targetP> rounded_digit_tv{};
+            if constexpr (paired) {
+                // Round to the nearest multiple of 1/20. The triangular
+                // table and its negative extension agree through +/-5.
+                using T = typename bkP02::targetP::T;
+                constexpr auto n = bkP02::targetP::n;
+                for (uint32_t j = 0; j < n; ++j) {
+                    const auto digit = (10 * j + n / 2) / n;
+                    rounded_digit_tv[j] = T(std::min(digit, 10u - digit))
+                        << (std::numeric_limits<T>::digits - block_size + i -
+                            carry_width);
+                }
+            } else {
+                // Algorithm Bign2TFHEanyB: round the centered (x-b) digit and
+                // apply its block weight in one PBS.  For CLPX radix b=2 the
+                // input is split into 2^(2+log2(b))=8 centered intervals.
+                constexpr uint32_t num_intervals = 8;
+                static_assert(bkP02::targetP::n % num_intervals == 0);
+                constexpr uint32_t interval_size =
+                    bkP02::targetP::n / num_intervals;
+                const auto unit = typename bkP02::targetP::T(1)
+                                  << (std::numeric_limits<
+                                      typename bkP02::targetP::T>::digits -
+                                      block_size + i - carry_width);
+                for (uint32_t interval = 0; interval < num_intervals;
+                     interval++) {
+                    // Blind rotation addresses 2N torus positions, so an N/8
+                    // table interval represents 1/16 of the torus.  The +1/32
+                    // input bias centers digit d in its interval; negative phases
+                    // address the upper intervals with an implicit sign flip.
+                    const uint32_t magnitude =
+                        interval <= num_intervals / 2
+                            ? interval
+                            : num_intervals - interval;
+                    const auto value =
+                        static_cast<typename bkP02::targetP::T>(magnitude) * unit;
+                    for (uint32_t j = 0; j < interval_size; j++)
+                        rounded_digit_tv[interval * interval_size + j] = value;
+                }
 
-            temp10[iksP20::targetP::n] +=
-                typename iksP20::targetP::T(1)
-                << (std::numeric_limits<typename iksP20::targetP::T>::digits -
-                    5);
+                temp10[iksP20::targetP::n] +=
+                    typename iksP20::targetP::T(1)
+                    << (std::numeric_limits<typename iksP20::targetP::T>::digits -
+                        5);
+            }
             TLWE<typename bkP02::targetP> rounded_digit = {};
             GateBootstrappingTLWE2TLWEFFT<bkP02>(
                 rounded_digit, temp10, ek.getbkfft<bkP02>(),
                 rounded_digit_tv);
             for (int j = 0; j < bkP02::targetP::n + 1; j++)
                 sumpra[j] += rounded_digit[j];
+            i += stride;
         }
 
-        // HomDecomp always uses the full block_size-bit data window. Keep
+        // Both layouts use the full block_size-bit data window. Keep
         // its weights and guard bias fixed even for a short final block;
         // batch_num only limits how many input/output digits are processed.
         // Scaling by batch_num moves the final digits into the carry window.
@@ -380,6 +400,60 @@ void CLPX2TLWESIKSAnyBit(
             typename bkP02::targetP::T(1)
             << (std::numeric_limits<typename bkP02::targetP::T>::digits -
                 block_size - 6));
+        if constexpr (paired) {
+            // The accumulator represents (Z + 1/4) / 2^20. For bit j
+            // (one-based), center the residual with the preceding bit.
+            static_assert(block_size == 16 && carry_width == 4);
+            using Mid = typename iksP10::domainP;
+            using High = typename iksP20::domainP;
+            using Word = typename Mid::T;
+            constexpr int bits = std::numeric_limits<Word>::digits;
+            const bool transfer = epoch + 1 < epoch_num;
+            TLWE<High> shifted{};
+            TLWE<Mid> centered{};
+            TLWE<typename iksP10::targetP> input{};
+            Polynomial<Mid> bit_table{};
+            for (uint32_t j = 1; j <= batch_num; ++j) {
+                for (size_t k = 0; k < shifted.size(); ++k)
+                    shifted[k] = sumpra[k] << (20 - j);
+                IdentityKeySwitch<iksP21>(centered, shifted, ek.getiksk<iksP21>());
+                const auto index = block_offset + j - 1;
+                if (j == 1)
+                    centered.back() += Word(1) << (bits - 3);
+                else
+                    for (size_t k = 0; k < centered.size(); ++k)
+                        centered[k] -= res[index - 1][k];
+                IdentityKeySwitch<iksP10>(input, centered, ek.getiksk<iksP10>());
+                // The final bit of a non-final block also centers the carry.
+                const int shift = transfer && j == block_size ? 5 : 3;
+                bit_table.fill(Word(0) - (Word(1) << (bits - shift)));
+                GateBootstrappingTLWE2TLWEFFT<bkP01>(
+                    res[index], input, ek.getbkfft<bkP01>(), bit_table);
+            }
+            if (transfer) {
+                for (size_t k = 0; k < shifted.size(); ++k)
+                    shifted[k] = sumpra[k] << 1;
+                IdentityKeySwitch<iksP21>(centered, shifted, ek.getiksk<iksP21>());
+                auto &top = res[block_offset + block_size - 1];
+                for (size_t k = 0; k < centered.size(); ++k) {
+                    centered[k] -= top[k];
+                    top[k] <<= 2;
+                }
+                IdentityKeySwitch<iksP10>(input, centered, ek.getiksk<iksP10>());
+                // Four intervals plus negacyclic extension. Requires the
+                // CLPX prefix invariant, not arbitrary signed block sums.
+                Polynomial<High> table{};
+                constexpr auto unit = typename High::T(1)
+                    << (std::numeric_limits<typename High::T>::digits - 20);
+                for (size_t k = 0; k < table.size(); ++k) {
+                    const auto r = 4 * k / table.size();
+                    table[k] = std::min(r, 4 - r) * unit;
+                }
+                GateBootstrappingTLWE2TLWEFFT<bkP02>(
+                    sumpra, input, ek.getbkfft<bkP02>(), table);
+            }
+            continue;
+        }
         std::array<TLWE<typename bkP01::targetP>, numdigit + carry_digits>
             sums;
         HomDecomp<iksP21, iksP10, bkP01, basebit,
@@ -514,14 +588,14 @@ void CLPX2TLWESIKSAnyBit(
 }
 
 template <class iksP10, class iksP21, class bkP01, class bkP02, class iksP20,
-          uint numdigit, uint basebit>
+          uint numdigit, uint basebit, bool paired = false>
 inline void CLPX2TLWESIKSanybit(
     std::vector<TLWE<typename bkP01::targetP>> &res,
     const TRLWE<typename iksP20::domainP> &trlwe, const EvalKey &ek,
     const SecretKey &sk)
 {
     CLPX2TLWESIKSAnyBit<iksP10, iksP21, bkP01, bkP02, iksP20, numdigit,
-                          basebit>(res, trlwe, ek, sk);
+                          basebit, paired>(res, trlwe, ek, sk);
 }
 
 template <class P>

@@ -54,17 +54,21 @@ int main()
         // Include short first/final blocks for both reverse decompositions.
         // The old batch-dependent scale decoded 0 as 2^16 at width 18.
         for (const auto [validbit, plaintext] :
-             std::array<std::pair<uint32_t, uint32_t>, 10>{{
+             std::array<std::pair<uint32_t, uint32_t>, 14>{{
                  {16, 0x2029U}, {16, 0x6029U}, {16, 0xa029U}, {16, 0xe029U},
+                 {1, 1}, {15, 0x7fffU}, {17, 0x10000U}, {31, 0x7fffffffU},
                  {2, 0}, {2, 3}, {18, 0}, {18, 0x3ffffU},
                  {24, 0}, {24, 0xffffffU}}}) {
             const auto encoded = TFHEpp::EncodeHatEncoderP<bigP>(plaintext);
             const auto big = TFHEpp::clpxSymIntEncrypt<bigP>(
                 encoded, sk.key.getIndependent<bigP>());
 
-          for (const bool base4 : {false, true}) {
+          for (const int layout : {2, 4, 0}) {
             std::vector<TFHEpp::TLWE<typename iksP10::domainP>> out(validbit);
-            if (base4)
+            if (layout == 0)
+                TFHEpp::CLPX2TLWESIKSanybit<iksP10, iksP21, bkP01, bkP02,
+                                            iksP20, 9, 2, true>(out, big, ek, sk);
+            else if (layout == 4)
                 TFHEpp::CLPX2TLWESIKSanybit<iksP10, iksP21, bkP01, bkP02,
                                             iksP20, 5, 4>(out, big, ek, sk);
             else
