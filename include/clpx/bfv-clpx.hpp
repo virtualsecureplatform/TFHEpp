@@ -167,12 +167,20 @@ inline Polynomial<P> trlweSymDecryptpra(const TRLWE<P> &c, const Key<P> &key)
 }
 
 template <class iksP, class bkP, class sskP, int num_multi, int shift = 0,
-          int w = std::numeric_limits<typename bkP::targetP::T>::digits>
+          int w = std::numeric_limits<typename bkP::targetP::T>::digits,
+          class rotationP = bkP>
 void TLWES2CLPXIKS(TRLWE<typename bkP::targetP> &res,
                    const std::vector<TLWE<typename iksP::domainP>> &tlwes,
                    const AnnihilateKey<typename bkP::targetP> &ahk,
                    const EvalKey &ek)
 {
+    // The forward LUT may reuse the reverse bootstrap key. Packing still
+    // uses bkP and its original annihilation key and decomposition.
+    static_assert(std::is_same_v<typename rotationP::domainP, typename bkP::domainP>);
+    static_assert(std::is_same_v<TRLWE<typename rotationP::targetP>,
+                                 TRLWE<typename bkP::targetP>>);
+    static_assert(num_multi > 0 && (num_multi & (num_multi - 1)) == 0 &&
+                  num_multi <= bkP::targetP::n);
     constexpr int t = std::numeric_limits<typename bkP::targetP::T>::digits;
     static_assert(w > 0, "TLWES2CLPXIKS requires a positive truncation width");
     static_assert(w <= t, "TLWES2CLPXIKS truncation width exceeds torus width");
@@ -203,7 +211,7 @@ void TLWES2CLPXIKS(TRLWE<typename bkP::targetP> &res,
         std::array<TLWE<typename bkP::targetP>, num_multi>;
     std::vector<BootstrapOutputs> bootstrap_outputs(tlnum * jcir);
     const auto &iksk = ek.getiksk<iksP>();
-    const auto &bkfft = ek.getbkfft<bkP>();
+    const auto &bkfft = ek.getbkfft<rotationP>();
 
     // The key switch and blind rotation for one input TLWE do not depend on
     // any other input.  Keep their comparatively large outputs separate so
@@ -215,7 +223,7 @@ void TLWES2CLPXIKS(TRLWE<typename bkP::targetP> &res,
         int local_jpra = 0;
         for (int j = w - 1; j >= 0; j -= step) {
             auto &temps = bootstrap_outputs[i * jcir + local_jpra];
-            GateBootstrappingManyLUT<bkP, num_multi>(
+            GateBootstrappingManyLUT<rotationP, num_multi>(
                 temps, tlwelvl0, bkfft, test_vectors[local_jpra]);
             for (int l = 0; l < num_multi; l++)
                 temps[l][bkP::targetP::n] += test_vectors[local_jpra][l];

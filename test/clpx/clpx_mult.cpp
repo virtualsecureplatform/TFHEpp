@@ -167,7 +167,7 @@ bool check_switched_clpx_mult(
                                               "TLWES2CLPXIKS + CLPXMult");
 }
 
-template <int w = 20, int digit_bits = 4, bool paired = false>
+template <int w = 20, int digit_bits = 4, bool paired = false, bool shared = false>
 bool check_switched_clpx_mult_with_runtime(
     const typename TFHEpp::SS2CLPXlvl2param::T lhs_value,
     const typename TFHEpp::SS2CLPXlvl2param::T rhs_value,
@@ -189,7 +189,8 @@ bool check_switched_clpx_mult_with_runtime(
     constexpr int validbit = 64;
     constexpr int productbit = validbit * 2;
     constexpr int switched_output_bits = productbit;
-    constexpr int lutnum = 4;
+    using rotationP = std::conditional_t<shared, c2tBkP02, bkP>;
+    constexpr int lutnum = shared ? 8 : 4;
     static_assert(w % lutnum == 0);
     constexpr int shiftnum = w / lutnum;
     constexpr int shift = shiftnum - 1;
@@ -204,9 +205,9 @@ bool check_switched_clpx_mult_with_runtime(
     for (int run = 0; run < (benchmark ? 6 : 1); ++run) {
         TFHEpp::TRLWE<P> lhs_ct, rhs_ct, product_ct;
         const auto tfhe2clpx_start = Clock::now();
-        TFHEpp::TLWES2CLPXIKS<iksP, bkP, sskP, lutnum, shift, w>(
+        TFHEpp::TLWES2CLPXIKS<iksP, bkP, sskP, lutnum, shift, w, rotationP>(
             lhs_ct, lhs, ahk, ek);
-        TFHEpp::TLWES2CLPXIKS<iksP, bkP, sskP, lutnum, shift, w>(
+        TFHEpp::TLWES2CLPXIKS<iksP, bkP, sskP, lutnum, shift, w, rotationP>(
             rhs_ct, rhs, ahk, ek);
         const auto tfhe2clpx_end = Clock::now();
 
@@ -247,6 +248,30 @@ bool check_switched_clpx_mult_with_runtime(
             }
         }
 
+        if constexpr (shared) {
+            if (!benchmark) {
+                // Measure the residue used by the switch, modulo 1/2.
+                auto residual = [&](const auto& ct, unsigned __int128 value,
+                                    int width, const char* stage) {
+                    const auto phase = TFHEpp::trlwePhase<P>(ct, key);
+                    long double sum = 0, peak = 0;
+                    for (int i = 0; i < width; ++i) {
+                        const auto low = value & (~static_cast<unsigned __int128>(0) >> (127 - i));
+                        const auto err = std::remainder(
+                            std::ldexp(static_cast<long double>(phase[i]), -64) +
+                            std::ldexp(static_cast<long double>(low), -i - 2), 0.5L);
+                        sum += err * err;
+                        peak = std::max(peak, std::abs(err));
+                    }
+                    std::cout << std::scientific << std::setprecision(8)
+                              << stage << " rms=" << std::sqrt(sum / width)
+                              << " peak=" << peak << std::endl;
+                };
+                residual(lhs_ct, lhs_value, 64, "lhs");
+                residual(rhs_ct, rhs_value, 64, "rhs");
+                residual(product_ct, product_expected, 128, "product");
+            }
+        }
         if (benchmark && run == 0) continue;
         std::cout << std::fixed << std::setprecision(6)
                   << "run=" << (benchmark ? run : 1)
@@ -266,8 +291,10 @@ int main(int argc, char** argv)
     const bool benchmark = argc == 2 && std::string(argv[1]) == "--benchmark";
     const bool tuned = argc == 2 && std::string(argv[1]) == "--benchmark-tuned";
     const bool pairs = argc == 2 && std::string(argv[1]) == "--benchmark-paired";
-    if (argc != 1 && !benchmark && !tuned && !pairs) {
-        std::cerr << "Usage: clpx_mult [--benchmark|--benchmark-tuned|--benchmark-paired]\n";
+    const bool shared = argc == 2 && std::string(argv[1]) == "--benchmark-shared";
+    const bool verify = argc == 2 && std::string(argv[1]) == "--check-shared";
+    if (argc != 1 && !benchmark && !tuned && !pairs && !shared && !verify) {
+        std::cerr << "Usage: clpx_mult [--benchmark|--benchmark-tuned|--benchmark-paired|--benchmark-shared|--check-shared]\n";
         return 2;
     }
     using P = TFHEpp::lvl2param;
@@ -290,18 +317,37 @@ int main(int argc, char** argv)
     ss_ek.emplaceiksk<TFHEpp::lvl21param>(sk);
     ss_ek.emplaceiksk<TFHEpp::lvl2hparam>(sk);
     ss_ek.emplacebkfft<TFHEpp::lvlh1param>(sk);
-    ss_ek.emplacebkfft<TFHEpp::SS2CLPXlvlh2param>(sk);
+    if (!shared && !verify) ss_ek.emplacebkfft<TFHEpp::SS2CLPXlvlh2param>(sk);
     ss_ek.emplacebkfft<TFHEpp::CLPX2TFHElvlh2param>(sk);
     const auto ss_key = sk.key.getIndependent<TFHEpp::lvl2param>();
     TFHEpp::AnnihilateKey<ssP> ss_ahk;
     TFHEpp::annihilatekeygen<ssP>(ss_ahk, ss_key);
     const auto ss_relinkeyfft = TFHEpp::relinKeyFFTgen<ssP>(ss_key);
 
-    if (benchmark || tuned || pairs) {
-        const auto evaluate = pairs ? check_switched_clpx_mult_with_runtime<24, 2, true>
+    if (verify) {
+        constexpr uint64_t max = ~uint64_t{0}, high = uint64_t{1} << 63;
+        constexpr std::pair<uint64_t, uint64_t> inputs[] = {
+            {0xfedcba9876543210ULL, 0x123456789abcdef0ULL},
+            {0, max}, {max, max}, {high, high}, {1, max},
+            {0xaaaaaaaaaaaaaaaaULL, 0x5555555555555555ULL},
+            {0x426ac4dc003e6d7aULL, 0x9bb392168f067fd3ULL},
+            {0xf8bfef1926b00ac9ULL, 0xc37f8d69d442e42bULL},
+            {0xffffffffULL, 0x100000001ULL}};
+        for (const auto& [a, b] : inputs) {
+            std::cout << "a=" << a << " b=" << b << std::endl;
+            if (!check_switched_clpx_mult_with_runtime<24, 2, true, true>(
+                    a, b, sk, ss_ek, ss_ahk, ss_key, ss_relinkeyfft))
+                return 1;
+        }
+        std::cout << "Passed" << std::endl;
+        return 0;
+    }
+    if (benchmark || tuned || pairs || shared) {
+        const auto evaluate = shared ? check_switched_clpx_mult_with_runtime<24, 2, true, true>
+                                    : pairs ? check_switched_clpx_mult_with_runtime<24, 2, true>
                                     : tuned ? check_switched_clpx_mult_with_runtime<24, 2>
                                     : check_switched_clpx_mult_with_runtime<20, 4>;
-        std::cout << (pairs ? "w=24 paired" : tuned ? "w=24 digit_bits=2" : "w=20 digit_bits=4")
+        std::cout << (shared ? "w=24 paired lanes=8 shared" : pairs ? "w=24 paired" : tuned ? "w=24 digit_bits=2" : "w=20 digit_bits=4")
                   << " warmups=1 runs=5" << std::endl;
         if (!evaluate(
                 0xfedcba9876543210ULL, 0x123456789abcdef0ULL, sk, ss_ek,

@@ -13,7 +13,7 @@ namespace TFHEpp {
 
 // Parameters for the TFHE-to-CLPX scheme-switching setting of Nagai et al.
 // The CLPX radix/base is fixed to 2.  Three base-2^13 decomposition levels
-// retain the noise margin of the original four base-2^9 levels while reducing
+// reduce the row count relative to four base-2^9 levels, reducing
 // the cost and size of the scheme-switch bootstrapping key by one quarter.
 struct SS2CLPXlvl2param : lvl2param {
     static constexpr std::uint32_t l = 3;
@@ -48,7 +48,7 @@ struct SS2CLPXlvlh2param {
 #endif
 };
 
-// Reverse-switch-only lvl2 PBS output parameters.  The ring, secret
+// Reverse and shared-key lvl2 PBS output parameters.  The ring, secret
 // distribution, fresh noise, and number of gadget rows are unchanged from
 // lvl2param.  Bgbit=10 balances gadget and decomposition noise for the
 // basebit=4 HomDecomp path.
