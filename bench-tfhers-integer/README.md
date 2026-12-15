@@ -16,11 +16,22 @@ Run on the same pinned physical core used for TFHEpp:
 ```sh
 git clone --depth 1 --branch tfhe-rs-1.6.1 \
   https://github.com/zama-ai/tfhe-rs.git tfhe-rs
-RAYON_NUM_THREADS=1 taskset -c 0 cargo run --release \
+RUSTFLAGS="-C target-cpu=native" RAYON_NUM_THREADS=1 taskset -c 0 cargo +1.91.1 run --locked --release \
   --manifest-path bench-tfhers-integer/Cargo.toml
 ```
 
-On an AMD Ryzen 9 7950X3D, five runs produced a mean of 34,085.921 ms
-(47.187 ms sample standard deviation). The two widening casts account for
-0.358 ms of that total. Key generation, encryption, warm-up, and decryption are
-outside the timed region.
+With TFHEpp tests enabled, compare on that same logical CPU after compiling.
+Both C++ modes use the input pair in this Rust driver and reuse the encrypted
+inputs through one warm-up and five verified runs. Encryption and decryption
+are outside all timers. Run the processes sequentially.
+
+```sh
+cmake --build build --target clpx_mult
+OMP_NUM_THREADS=1 taskset -c 0 build/test/clpx/clpx_mult --benchmark
+OMP_NUM_THREADS=1 taskset -c 0 build/test/clpx/clpx_mult --benchmark-tuned
+```
+
+The first mode uses w=20 and four-bit HomDecomp digits. The second uses
+w=24 and two-bit digits. The output includes both forward switches, CLPX
+multiplication with relinearization, the reverse switch and the complete
+evaluation time. Running without flags retains the correctness tests.

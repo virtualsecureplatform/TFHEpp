@@ -96,6 +96,18 @@ bool check_clpx_mult(const typename P::T lhs, const typename P::T rhs,
     return check_digits<P, validbit>(product_digits, lhs * rhs, "CLPXMult");
 }
 
+template <class iksP, int validbit>
+auto encrypt_bits(std::uint64_t value, const TFHEpp::SecretKey& sk)
+{
+    std::vector<uint8_t> digits(validbit);
+    for (int i = 0; i < validbit; i++)
+        digits[i] = static_cast<uint8_t>((value >> i) & 1);
+    std::vector<TFHEpp::TLWE<typename iksP::domainP>> tlwes;
+    TFHEpp::bootsSymEncrypt<typename iksP::domainP>(
+        tlwes, digits, sk.key.getIndependent<typename iksP::domainP>());
+    return tlwes;
+}
+
 template <class iksP, class bkP, class sskP, int num_multi, int shift, int w,
           int validbit>
 bool switch_tlwes_to_clpx(
@@ -104,17 +116,8 @@ bool switch_tlwes_to_clpx(
     TFHEpp::EvalKey& ek,
     const TFHEpp::AnnihilateKey<typename bkP::targetP>& ahk)
 {
-    std::vector<uint8_t> digits(validbit);
-    for (int i = 0; i < validbit; i++)
-        digits[i] = static_cast<uint8_t>((value >> i) & 1);
-    std::vector<TFHEpp::TLWE<typename iksP::domainP>> tlwes;
-    TFHEpp::bootsSymEncrypt<typename iksP::domainP>(
-        tlwes, digits, sk.key.getIndependent<typename iksP::domainP>());
-    if (tlwes.size() != digits.size()) {
-        std::cerr << "TLWE input size mismatch" << std::endl;
-        return false;
-    }
-
+    const auto tlwes = encrypt_bits<iksP, validbit>(value, sk);
+    if (tlwes.size() != validbit) return false;
     TFHEpp::TLWES2CLPXIKS<iksP, bkP, sskP, num_multi, shift, w>(switched, tlwes,
                                                                 ahk, ek);
     return true;
@@ -164,13 +167,15 @@ bool check_switched_clpx_mult(
                                               "TLWES2CLPXIKS + CLPXMult");
 }
 
+template <int w = 20, int digit_bits = 4>
 bool check_switched_clpx_mult_with_runtime(
     const typename TFHEpp::SS2CLPXlvl2param::T lhs_value,
     const typename TFHEpp::SS2CLPXlvl2param::T rhs_value,
     const TFHEpp::SecretKey& sk, TFHEpp::EvalKey& ek,
     const TFHEpp::AnnihilateKey<TFHEpp::SS2CLPXlvl2param>& ahk,
     const TFHEpp::Key<TFHEpp::SS2CLPXlvl2param>& key,
-    const TFHEpp::relinKeyFFT<TFHEpp::SS2CLPXlvl2param>& relinkeyfft)
+    const TFHEpp::relinKeyFFT<TFHEpp::SS2CLPXlvl2param>& relinkeyfft,
+    bool benchmark = false)
 {
     using iksP = TFHEpp::lvl1hparam;
     using bkP = TFHEpp::SS2CLPXlvlh2param;
@@ -185,76 +190,85 @@ bool check_switched_clpx_mult_with_runtime(
     constexpr int productbit = validbit * 2;
     constexpr int switched_output_bits = productbit;
     constexpr int lutnum = 4;
-    constexpr int shiftnum = 5;
+    static_assert(w % lutnum == 0);
+    constexpr int shiftnum = w / lutnum;
     constexpr int shift = shiftnum - 1;
-    constexpr int w = 20;
+    constexpr int numdigit = 1 + 16 / digit_bits;
 
-    TFHEpp::TRLWE<P> lhs_ct;
-    TFHEpp::TRLWE<P> rhs_ct;
-    const auto tfhe2clpx_start = Clock::now();
-    if (!switch_tlwes_to_clpx<iksP, bkP, sskP, lutnum, shift, w, validbit>(
-            lhs_value, lhs_ct, sk, ek, ahk))
-        return false;
-    if (!switch_tlwes_to_clpx<iksP, bkP, sskP, lutnum, shift, w, validbit>(
-            rhs_value, rhs_ct, sk, ek, ahk))
-        return false;
-    const auto tfhe2clpx_end = Clock::now();
-
-    const auto lhs_digits = TFHEpp::clpxSymIntDecrypt<P>(lhs_ct, key);
-    if (!check_digits<P, validbit>(lhs_digits, lhs_value, "TLWES2CLPXIKS lhs"))
-        return false;
-    const auto rhs_digits = TFHEpp::clpxSymIntDecrypt<P>(rhs_ct, key);
-    if (!check_digits<P, validbit>(rhs_digits, rhs_value, "TLWES2CLPXIKS rhs"))
-        return false;
-
-    TFHEpp::TRLWE<P> product_ct;
-    const auto mult_start = Clock::now();
-    TFHEpp::CLPXMult<P>(product_ct, lhs_ct, rhs_ct, relinkeyfft);
-    const auto mult_end = Clock::now();
-
-    const auto product_digits = TFHEpp::clpxSymIntDecrypt<P>(product_ct, key);
-    const auto product_expected = static_cast<unsigned __int128>(lhs_value) *
-                                  static_cast<unsigned __int128>(rhs_value);
-    if (!check_digits_u128<P, productbit>(product_digits, product_expected,
-                                          "TLWES2CLPXIKS + CLPXMult"))
-        return false;
-
+    const auto lhs = encrypt_bits<iksP, validbit>(lhs_value, sk);
+    const auto rhs = encrypt_bits<iksP, validbit>(rhs_value, sk);
+    if (lhs.size() != validbit || rhs.size() != validbit) return false;
     std::vector<TFHEpp::TLWE<typename c2tBkP01::targetP>> output(
         switched_output_bits);
-    const auto clpx2tfhe_start = Clock::now();
-    TFHEpp::CLPX2TLWESIKSanybit<c2tIksP10, c2tIksP21, c2tBkP01, c2tBkP02,
-                                c2tIksP20, 5, 4>(output, product_ct, ek, sk);
-    const auto clpx2tfhe_end = Clock::now();
+    // Same encrypted operands, one warm-up and five runs as bench-tfhers-integer.
+    for (int run = 0; run < (benchmark ? 6 : 1); ++run) {
+        TFHEpp::TRLWE<P> lhs_ct, rhs_ct, product_ct;
+        const auto tfhe2clpx_start = Clock::now();
+        TFHEpp::TLWES2CLPXIKS<iksP, bkP, sskP, lutnum, shift, w>(
+            lhs_ct, lhs, ahk, ek);
+        TFHEpp::TLWES2CLPXIKS<iksP, bkP, sskP, lutnum, shift, w>(
+            rhs_ct, rhs, ahk, ek);
+        const auto tfhe2clpx_end = Clock::now();
 
-    const auto& output_key =
-        sk.key.getIndependent<typename c2tBkP01::targetP>();
-    for (int bit = 0; bit < switched_output_bits; bit++) {
-        const bool actual = TFHEpp::tlweSymDecrypt<typename c2tBkP01::targetP>(
-            output[bit], output_key);
-        const bool expected = ((product_expected >> bit) & 1) != 0;
-        if (actual != expected) {
-            std::cerr << "CLPX2TFHE bit " << bit << " decoded as " << actual
-                      << ", expected " << expected << std::endl;
+        const auto mult_start = Clock::now();
+        TFHEpp::CLPXMult<P>(product_ct, lhs_ct, rhs_ct, relinkeyfft);
+        const auto mult_end = Clock::now();
+
+        const auto clpx2tfhe_start = Clock::now();
+        TFHEpp::CLPX2TLWESIKSanybit<c2tIksP10, c2tIksP21, c2tBkP01, c2tBkP02,
+                                    c2tIksP20, numdigit, digit_bits>(
+            output, product_ct, ek, sk);
+        const auto clpx2tfhe_end = Clock::now();
+
+        const auto lhs_digits = TFHEpp::clpxSymIntDecrypt<P>(lhs_ct, key);
+        if (!check_digits<P, validbit>(lhs_digits, lhs_value, "TLWES2CLPXIKS lhs"))
             return false;
-        }
-    }
+        const auto rhs_digits = TFHEpp::clpxSymIntDecrypt<P>(rhs_ct, key);
+        if (!check_digits<P, validbit>(rhs_digits, rhs_value, "TLWES2CLPXIKS rhs"))
+            return false;
 
-    std::cout << std::fixed << std::setprecision(3);
-    std::cout << "TFHE2CLPX runtime (2 x 64-bit operands): "
-              << elapsed_ms(tfhe2clpx_start, tfhe2clpx_end) << " ms"
-              << std::endl;
-    std::cout << "CLPX mult runtime (64-bit x 64-bit): "
-              << elapsed_ms(mult_start, mult_end) << " ms" << std::endl;
-    std::cout << "CLPX2TFHE runtime (128 verified output TLWEs): "
-              << elapsed_ms(clpx2tfhe_start, clpx2tfhe_end) << " ms"
-              << std::endl;
+        const auto product_digits = TFHEpp::clpxSymIntDecrypt<P>(product_ct, key);
+        const auto product_expected = static_cast<unsigned __int128>(lhs_value) *
+                                      static_cast<unsigned __int128>(rhs_value);
+        if (!check_digits_u128<P, productbit>(product_digits, product_expected,
+                                              "TLWES2CLPXIKS + CLPXMult"))
+            return false;
+
+        const auto& output_key =
+            sk.key.getIndependent<typename c2tBkP01::targetP>();
+        for (int bit = 0; bit < switched_output_bits; bit++) {
+            const bool actual = TFHEpp::tlweSymDecrypt<typename c2tBkP01::targetP>(
+                output[bit], output_key);
+            const bool expected = ((product_expected >> bit) & 1) != 0;
+            if (actual != expected) {
+                std::cerr << "CLPX2TFHE bit " << bit << " decoded as " << actual
+                          << ", expected " << expected << std::endl;
+                return false;
+            }
+        }
+
+        if (benchmark && run == 0) continue;
+        std::cout << std::fixed << std::setprecision(6)
+                  << "run=" << (benchmark ? run : 1)
+                  << " forward_ms=" << elapsed_ms(tfhe2clpx_start, tfhe2clpx_end)
+                  << " multiplication_ms=" << elapsed_ms(mult_start, mult_end)
+                  << " reverse_ms=" << elapsed_ms(clpx2tfhe_start, clpx2tfhe_end)
+                  << " total_ms=" << elapsed_ms(tfhe2clpx_start, clpx2tfhe_end)
+                  << std::endl;
+    }
     return true;
 }
 
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    const bool benchmark = argc == 2 && std::string(argv[1]) == "--benchmark";
+    const bool tuned = argc == 2 && std::string(argv[1]) == "--benchmark-tuned";
+    if (argc != 1 && !benchmark && !tuned) {
+        std::cerr << "Usage: clpx_mult [--benchmark|--benchmark-tuned]\n";
+        return 2;
+    }
     using P = TFHEpp::lvl2param;
     constexpr int validbit = 8;
 
@@ -281,6 +295,19 @@ int main()
     TFHEpp::AnnihilateKey<ssP> ss_ahk;
     TFHEpp::annihilatekeygen<ssP>(ss_ahk, ss_key);
     const auto ss_relinkeyfft = TFHEpp::relinKeyFFTgen<ssP>(ss_key);
+
+    if (benchmark || tuned) {
+        const auto evaluate = tuned ? check_switched_clpx_mult_with_runtime<24, 2>
+                                    : check_switched_clpx_mult_with_runtime<20, 4>;
+        std::cout << (tuned ? "w=24 digit_bits=2" : "w=20 digit_bits=4")
+                  << " warmups=1 runs=5" << std::endl;
+        if (!evaluate(
+                0xfedcba9876543210ULL, 0x123456789abcdef0ULL, sk, ss_ek,
+                ss_ahk, ss_key, ss_relinkeyfft, true))
+            return 1;
+        std::cout << "Passed" << std::endl;
+        return 0;
+    }
 
     if (!check_switched_clpx_mult<8>(2, 3, sk, ss_ek, ss_ahk, ss_key,
                                      ss_relinkeyfft))
