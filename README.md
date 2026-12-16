@@ -240,6 +240,24 @@ std::vector<TLWE<lvl1param>> example(
 }
 ```
 
+For the optional 45/40 layout, include `<clpx/depth2_body40.hpp>`.
+Replace the rotation key setup and the forward loop in the example with
+
+```cpp
+CLPXDepth2Body40Key mixed(sk);  // Generate once and retain for reuse.
+for (int i = 0; i < 4; ++i)
+    TLWES2CLPXDepth2Body40(x[i], inputs[i], ahk,
+                           ek.getiksk<lvl1hparam>(), mixed);
+```
+
+The mask retains nine five-bit digits. The body uses four five-bit
+digits followed by five four-bit digits. This reduces the predicted
+lookup RMS by 7.4% in the tested 128-bit family, with the same number of
+rotations and key rows. The mixed key owns its 855 MiB array on the
+heap and uses different body gadget weights. It must be generated
+separately. Packing, multiplication and reversal use the same keys as
+in the example. Neither switch needs a build option to select its layout.
+
 The forward input must contain 1 through 2018 bits to fit the ring.
 The depth-two experiments use 64-bit factors. The two-sign reverse
 switch doubles the internal error when restoring the Boolean amplitude.
