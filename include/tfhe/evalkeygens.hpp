@@ -22,7 +22,8 @@ inline constexpr bool bootstraps_to_independent_chain_v =
 #ifdef TFHEPP_HAS_CLPX_PARAMS
     || std::is_same_v<P, SS2CLPXlvl02param> ||
     std::is_same_v<P, SS2CLPXlvlh2param> ||
-    std::is_same_v<P, CLPX2TFHElvlh2param>
+    std::is_same_v<P, CLPX2TFHElvlh2param> ||
+    std::is_same_v<P, CLPXDepth2lvlh2param>
 #endif
     ;
 

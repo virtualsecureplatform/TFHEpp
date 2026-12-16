@@ -185,6 +185,74 @@ and 1/8 for the high bit, include `<clpx/radix4.hpp>` and call
 `TLWESRadix4ToCLPX`. Both functions are available in the same build.
 The caller must choose the function matching the ciphertext encoding.
 
+### Experimental depth-two CLPX conversion
+
+`TLWES2CLPXDepth2` accepts ordinary little-endian Boolean ciphertexts at
+amplitude 1/8. It uses a 31-place window and one eight-output rotation per
+bit. Seven lanes cover four places each and the last lane covers three.
+Callers select this function directly. The existing switches and the
+serialized `EvalKey` layout are unchanged.
+
+The example uses the 128-bit family (`USE_BLOCK_BINARY=OFF`), interleaved
+SPQLIOS and unbundled keys. The rotation key uses nine five-bit levels,
+each split into two 32-bit limbs with nearest-integer inverse FFT rounding.
+It occupies 855 MiB. Allocate it on the heap and retain it separately from
+`EvalKey`. Generate packing and relinearization keys with the eight-level
+six-bit ring parameters below.
+
+```cpp
+#include <tfhe++.hpp>
+#include <clpx/depth2.hpp>
+#include <clpx/prefix.hpp>
+
+using namespace TFHEpp;
+using Ring = CLPXDepth2lvl2param;
+using Rotation = CLPXDepth2lvlh2param;
+
+std::vector<TLWE<lvl1param>> example(
+    const SecretKey& sk,
+    const std::array<std::vector<TLWE<lvl1param>>, 4>& inputs)
+{
+    // Key setup, once per secret key.
+    EvalKey ek;
+    ek.emplaceiksk<lvl1hparam>(sk);
+    ek.emplaceiksk<lvl21param>(sk);
+    ek.emplacebkfft<lvlh1param>(sk);
+    auto bk = std::make_unique_for_overwrite<BootstrappingKeyFFT<Rotation>>();
+    bkfftgen<Rotation>(*bk, sk);
+    const auto high = sk.key.getIndependent<lvl2param>();
+    AnnihilateKey<Ring> ahk;
+    annihilatekeygen<Ring>(ahk, high);
+    auto rk = relinKeyFFTgen<Ring>(high);
+
+    // Evaluate four encrypted 64-bit inputs, each a vector of 64 lvl1 bits.
+    std::array<TRLWE<Ring>, 4> x;
+    for (int i = 0; i < 4; ++i)
+        TLWES2CLPXDepth2(x[i], inputs[i], ahk, ek.getiksk<lvl1hparam>(), *bk);
+    TRLWE<Ring> ab, cd, product;
+    CLPXMult<Ring>(ab, x[0], x[1], rk);
+    CLPXMult<Ring>(cd, x[2], x[3], rk);
+    CLPXMult<Ring>(product, ab, cd, rk);
+    std::vector<TLWE<lvl1param>> bits(256);
+    CLPXPrefixTwoBitFeedbackToTLWES<lvl21param, lvl1hparam, lvlh1param>(
+        bits, product, ek);
+    return bits;
+}
+```
+
+The forward input must contain 1 through 2018 bits to fit the ring.
+The depth-two experiments use 64-bit factors. The two-sign reverse
+switch doubles the internal error when restoring the Boolean amplitude.
+The experiments do not establish an unconditional failure bound.
+
+Build and run the encrypted regression with
+
+```bash
+cmake -S . -B build-clpx -DENABLE_TEST=ON -DUSE_BLOCK_BINARY=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-clpx --target clpx_depth2
+./build-clpx/test/clpx/clpx_depth2
+```
+
 ## Reproducing locally
 
 ```bash

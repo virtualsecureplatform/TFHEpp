@@ -71,6 +71,27 @@ struct CLPX2TFHElvlh2param {
 #endif
 };
 
+// Separate packing and relinearization parameters for unrefreshed depth two.
+struct CLPXDepth2lvl2param : SS2CLPXlvl2param {
+    static constexpr std::uint32_t l = 8, lₐ = l;
+    static constexpr std::uint32_t Bgbit = 6, Bgₐbit = Bgbit;
+    static constexpr std::uint32_t Bg = 1u << Bgbit, Bgₐ = Bg;
+};
+
+// Only the blind rotation splits each key row into two signed limbs.
+struct CLPXDepth2BRlvl2param : lvl2param {
+    static constexpr std::uint32_t l = 9, lₐ = l;
+    static constexpr std::uint32_t Bgbit = 5, Bgₐbit = Bgbit;
+    static constexpr std::uint32_t Bg = 1u << Bgbit, Bgₐ = Bg;
+    static constexpr std::uint32_t l̅ = 2, l̅ₐ = l̅;
+    static constexpr std::uint32_t B̅gbit = 32, B̅gₐbit = B̅gbit;
+    static constexpr bool round_dd = true;
+};
+
+struct CLPXDepth2lvlh2param : CLPX2TFHElvlh2param {
+    using targetP = CLPXDepth2BRlvl2param;
+};
+
 struct SS2CLPXlvl22param {
     static constexpr std::uint32_t t = lvl22param::t;
     static constexpr std::uint32_t basebit = lvl22param::basebit;

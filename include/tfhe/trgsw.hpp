@@ -449,8 +449,19 @@ void ExternalProduct(TRLWE<P> &res, const TRLWE<P> &trlwe,
         // FFT back to coefficient domain for each accumulator and recombine
         std::array<TRLWE<P>, P::l̅> results_dd;
         for (int j = 0; j < P::l̅; j++)
-            for (int k = 0; k <= P::k; k++)
-                TwistFFT<P>(results_dd[j][k], restrlwefft_dd[j][k]);
+            for (int k = 0; k <= P::k; k++) {
+                // A unit error in the high limb is shifted by 32 bits.
+                // Round signed integer convolutions before recombination.
+                if constexpr (requires { requires P::round_dd; }) {
+                    static_assert(std::is_same_v<typename P::T, uint64_t> &&
+                                  P::n == lvl2param::n);
+                    fftplvl2.execute_direct_torus64_rescale(
+                        results_dd[j][k].data(), restrlwefft_dd[j][k].data(),
+                        1.0);
+                }
+                else
+                    TwistFFT<P>(results_dd[j][k], restrlwefft_dd[j][k]);
+            }
 
         // Recombine the l̅ TRLWEs back to single TRLWE
         RecombineTRLWEFromDD<P, false>(res, results_dd);
