@@ -46,11 +46,6 @@ do
     fi
     while IFS= read -r TEST_BINARY
     do
-        # A previous opt-in build may have left this executable behind.
-        if [[ ${TEST_BINARY##*/} == clpx_radix4 ]] &&
-           ! grep -Eq '^ENABLE_CLPX_RADIX4:BOOL=(ON|TRUE|YES|1)$' ../CMakeCache.txt; then
-            continue
-        fi
         TEST_BINARIES+=("${TEST_BINARY}")
     done < <(find "${TEST_DIR}" -maxdepth 1 -perm -111 -type f | sort)
 done

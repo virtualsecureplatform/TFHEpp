@@ -1,7 +1,5 @@
 #pragma once
 
-#if defined(TFHEPP_ENABLE_CLPX_RADIX4) && TFHEPP_ENABLE_CLPX_RADIX4
-
 #include <stdexcept>
 #include "bfv-clpx.hpp"
 
@@ -63,5 +61,3 @@ void TLWESRadix4ToCLPX(TRLWE<Ring> &result,
 }
 
 }  // namespace TFHEpp
-
-#endif  // TFHEPP_ENABLE_CLPX_RADIX4

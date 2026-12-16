@@ -177,18 +177,13 @@ It widens encrypted `FheUint64` inputs to `FheUint128` before multiplication so
 that TFHE-rs returns the full product instead of reducing it modulo `2^64`.
 See `bench-tfhers-integer/README.md` for the pinned parameters and commands.
 
-### Optional two-bit CLPX forward switch
+### CLPX forward conversion
 
-The default binary switch uses signed amplitudes of 1/8 for every bit.
-To enable the separate radix-four API, configure CMake with
-`-DENABLE_CLPX_RADIX4=ON`, link the `tfhe++` target, include
-`<clpx/radix4.hpp>` and call `TLWESRadix4ToCLPX` explicitly.
-Consumers compiling without the CMake target can define
-`TFHEPP_ENABLE_CLPX_RADIX4=1` before including the header.
-This API requires little-endian pairs with signed amplitudes of 1/16
-for the low bit and 1/8 for the high bit. The evaluator cannot detect
-an incompatible ciphertext encoding. Enabling the option leaves
-`TLWES2CLPXIKS` and existing gate outputs unchanged.
+Use `TLWES2CLPXIKS` for ordinary TFHE bits with signed amplitudes of 1/8.
+For little-endian pairs with signed amplitudes of 1/16 for the low bit
+and 1/8 for the high bit, include `<clpx/radix4.hpp>` and call
+`TLWESRadix4ToCLPX`. Both functions are available in the same build.
+The caller must choose the function matching the ciphertext encoding.
 
 ## Reproducing locally
 
