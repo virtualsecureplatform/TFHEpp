@@ -213,6 +213,7 @@ struct INTL_FFT_PRECOMP {
     int32_t n;             // = 2*N
     int32_t ns2;           // = N/2 = number of complex points
     double *trig_fwd;      // forward twiddles + twist
+    const double *twist_fwd; // start of the forward twist in trig_fwd
     double *trig_inv;      // inverse twiddles + twist
     double *scratch;       // scratch buffer for out-of-place FFT
     double *data;          // data buffer for execute_direct
@@ -381,8 +382,10 @@ static void stockham_r4(int32_t ns2, const double *trig, double *x, double *y) {
 
 template<bool Fwd>
 static void stockham_r4_avx2(int32_t ns2, const double *bf_twiddles,
-                              double *x, double *scratch) {
-    double *src = x, *dst = scratch;
+                              const double *twist, const double *input,
+                              double *output, double *scratch) {
+    const double *src = input;
+    double *dst = scratch;
     const double *tw = bf_twiddles;
     int32_t q = ns2 / 4, s = 1;
 
@@ -400,6 +403,14 @@ static void stockham_r4_avx2(int32_t ns2, const double *bf_twiddles,
                 __m256d b = _mm256_loadu_pd(src + (int64_t)(j + q) * 2);
                 __m256d c = _mm256_loadu_pd(src + (int64_t)(j + 2*q) * 2);
                 __m256d d = _mm256_loadu_pd(src + (int64_t)(j + 3*q) * 2);
+
+                if constexpr (!Fwd) {
+                    const double *w = twist + 2 * j;
+                    a = cmul(a, _mm256_loadu_pd(w));
+                    b = cmul(b, _mm256_loadu_pd(w + 2 * q));
+                    c = cmul(c, _mm256_loadu_pd(w + 4 * q));
+                    d = cmul(d, _mm256_loadu_pd(w + 6 * q));
+                }
 
                 __m256d apc = _mm256_add_pd(a, c);
                 __m256d amc = _mm256_sub_pd(a, c);
@@ -423,21 +434,20 @@ static void stockham_r4_avx2(int32_t ns2, const double *bf_twiddles,
                 r3 = cmul(r3, tw3);
 
                 // Output: dst[m + 4*j] for j, dst[m + 4*(j+1)] for j+1
-                int64_t out_j0 = (int64_t)(4 * j) * 2;
-                int64_t out_j1 = (int64_t)(4 * (j+1)) * 2;
-                _mm_storeu_pd(dst + out_j0,     _mm256_castpd256_pd128(r0));
-                _mm_storeu_pd(dst + out_j1,     _mm256_extractf128_pd(r0, 1));
-                _mm_storeu_pd(dst + out_j0 + 2, _mm256_castpd256_pd128(r1));
-                _mm_storeu_pd(dst + out_j1 + 2, _mm256_extractf128_pd(r1, 1));
-                _mm_storeu_pd(dst + out_j0 + 4, _mm256_castpd256_pd128(r2));
-                _mm_storeu_pd(dst + out_j1 + 4, _mm256_extractf128_pd(r2, 1));
-                _mm_storeu_pd(dst + out_j0 + 6, _mm256_castpd256_pd128(r3));
-                _mm_storeu_pd(dst + out_j1 + 6, _mm256_extractf128_pd(r3, 1));
+                double *out = dst + 8 * int64_t(j);
+                _mm256_storeu_pd(out,      _mm256_permute2f128_pd(r0, r1, 0x20));
+                _mm256_storeu_pd(out + 4,  _mm256_permute2f128_pd(r2, r3, 0x20));
+                _mm256_storeu_pd(out + 8,  _mm256_permute2f128_pd(r0, r1, 0x31));
+                _mm256_storeu_pd(out + 12, _mm256_permute2f128_pd(r2, r3, 0x31));
             }
             tw += (q / 2) * 12;  // q/2 pairs
         } else {
             // ── General passes (s>=4): vectorize over p, step 2 ─────────
             // Each YMM holds (p, p+1). Twiddle broadcast from paired table.
+            // In the final radix-4 pass, each butterfly reads and writes
+            // the same four positions. It can finish directly in output.
+            const bool final_pass = (s * 4 == ns2);
+            if (final_pass) dst = output;
             for (int32_t j = 0; j < q; j++) {
                 __m256d w1, w2, w3;
                 bool has_twiddle = (j != 0);
@@ -487,6 +497,16 @@ static void stockham_r4_avx2(int32_t ns2, const double *bf_twiddles,
                         r3 = cmul(r3, w3);
                     }
 
+                    if constexpr (Fwd) {
+                        if (final_pass) {
+                            const double *w = twist + 2 * p;
+                            r0 = cmul(r0, _mm256_loadu_pd(w));
+                            r1 = cmul(r1, _mm256_loadu_pd(w + 2 * stride_s));
+                            r2 = cmul(r2, _mm256_loadu_pd(w + 4 * stride_s));
+                            r3 = cmul(r3, _mm256_loadu_pd(w + 6 * stride_s));
+                        }
+                    }
+
                     double *dp = dst + (base_out + p) * 2;
                     _mm256_storeu_pd(dp,                    r0);
                     _mm256_storeu_pd(dp + stride_s * 2,     r1);
@@ -497,7 +517,8 @@ static void stockham_r4_avx2(int32_t ns2, const double *bf_twiddles,
             tw += ((q + 1) / 2) * 12;  // ceil(q/2) pairs
         }
 
-        double *tmp = src; src = dst; dst = tmp;
+        src = dst;
+        dst = (dst == scratch) ? output : scratch;
         s *= 4; q /= 4;
     }
 
@@ -506,47 +527,28 @@ static void stockham_r4_avx2(int32_t ns2, const double *bf_twiddles,
         for (int32_t p = 0; p < s; p += 2) {
             __m256d a = _mm256_loadu_pd(src + p * 2);
             __m256d b = _mm256_loadu_pd(src + (p + s) * 2);
-            _mm256_storeu_pd(dst + p * 2, _mm256_add_pd(a, b));
-            _mm256_storeu_pd(dst + (p + s) * 2, _mm256_sub_pd(a, b));
+            __m256d low = _mm256_add_pd(a, b);
+            __m256d high = _mm256_sub_pd(a, b);
+            if constexpr (Fwd) {
+                low = cmul(low, _mm256_loadu_pd(twist + p * 2));
+                high = cmul(high, _mm256_loadu_pd(twist + (p + s) * 2));
+            }
+            _mm256_storeu_pd(output + p * 2, low);
+            _mm256_storeu_pd(output + (p + s) * 2, high);
         }
-        double *tmp = src; src = dst; dst = tmp;
     }
-
-    if (src != x) memcpy(x, src, ns2 * 2 * sizeof(double));
 }
 
 // ── Forward/Inverse FFT wrappers ────────────────────────────────────────────
 
-// Forward FFT: Stockham + twist.  Reads from src_in (may be != c).
+// Forward FFT followed by the negacyclic twist. src_in may alias c.
 // Scale factor (2/N) is pre-baked into the forward twist twiddles.
 static void intl_fft_from(const INTL_FFT_PRECOMP *tables, const double *src_in,
                           double *c) {
     const int32_t ns2 = tables->ns2;
-    const double *trig = tables->trig_fwd;
+    const double *tw_twist = tables->twist_fwd;
 
-    // AVX2: copy input, run Stockham, then twist
-    if (src_in != c) memcpy(c, src_in, ns2 * 2 * sizeof(double));
-    stockham_r4_avx2<true>(ns2, trig, c, tables->scratch);
-
-    // Advance past butterfly twiddles to reach the twist table
-    const double *tw_twist = trig;
-    {
-        int32_t ss = 1, qq = ns2 / 4;
-        while (qq >= 1) {
-            if (ss == 1)
-                tw_twist += (qq / 2) * 12;         // q/2 pairs
-            else
-                tw_twist += ((qq + 1) / 2) * 12;   // ceil(q/2) pairs
-            ss *= 4; qq /= 4;
-        }
-    }
-
-    for (int32_t j = 0; j < ns2; j += 2) {
-        double *p = c + j * 2;
-        __m256d a = _mm256_load_pd(p);
-        __m256d w = _mm256_load_pd(tw_twist + j * 2);
-        _mm256_store_pd(p, cmul(a, w));
-    }
+    stockham_r4_avx2<true>(ns2, tables->trig_fwd, tw_twist, src_in, c, tables->scratch);
 }
 
 static void intl_fft(const INTL_FFT_PRECOMP *tables, double *c) {
@@ -558,16 +560,8 @@ static void intl_ifft(const INTL_FFT_PRECOMP *tables, double *c) {
     const double *trig = tables->trig_inv;
     const double *tw_twist = trig;
 
-    // AVX2: Separate twist + Stockham inverse
-    for (int32_t j = 0; j < ns2; j += 2) {
-        double *p = c + j * 2;
-        __m256d a = _mm256_load_pd(p);
-        __m256d w = _mm256_load_pd(tw_twist + j * 2);
-        _mm256_store_pd(p, cmul(a, w));
-    }
-
     const double *tw_bf = trig + ns2 * 2;
-    stockham_r4_avx2<false>(ns2, tw_bf, c, tables->scratch);
+    stockham_r4_avx2<false>(ns2, tw_bf, tw_twist, c, c, tables->scratch);
 }
 
 // ── Table construction ──────────────────────────────────────────────────────
@@ -635,6 +629,7 @@ static void build_tables(int32_t nn, INTL_FFT_PRECOMP *reps) {
             ss *= 4; qq /= 4;
         }
     }
+    reps->twist_fwd = fwd;
     // Forward twist with 2/N scale baked in
     {
         const double scale = 2.0 / nn;
